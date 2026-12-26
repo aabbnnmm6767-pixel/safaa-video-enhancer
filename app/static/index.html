@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>صفاء — محسن جودة وإطارات الفيديو</title>
+  <meta name="description" content="ارفع دقة الفيديو ومعدل الإطارات (60fps) وزد الحدة ونقّي الألوان للآيفون والكمبيوتر." />
+  <meta name="theme-color" content="#0f1113" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="صفاء" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/static/icon.svg" alt="شعار صفاء" class="brand-icon" />
+        <div class="brand-text">
+          <h1>صفاء</h1>
+          <p>تحسين جودة الفيديو ورفع الدقة والإطارات</p>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>متوافق مع الآيفون والكمبيوتر</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Stage: Upload / Preview / Before-After -->
+      <section class="panel stage-panel" aria-label="منطقة معاينة الفيديو">
+        <div class="stage-header">
+          <div class="stage-title" id="stageTitle">اختر مقطع فيديو للبدء</div>
+          <div class="stage-actions">
+            <div class="segmented hidden" id="viewToggle" role="tablist" aria-label="وضع المعاينة">
+              <button type="button" id="tabCompare" class="active" role="tab" aria-selected="true">قبل / بعد</button>
+              <button type="button" id="tabEnhanced" role="tab" aria-selected="false">المحسن</button>
+              <button type="button" id="tabOriginal" role="tab" aria-selected="false">الأصلي</button>
+            </div>
+            <button type="button" class="btn-ghost hidden" id="changeFileBtn">تغيير الفيديو</button>
+          </div>
+        </div>
+
+        <div class="stage-body">
+          <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm,.avi" hidden />
+
+          <!-- Empty dropzone -->
+          <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="اختر فيديو من الجهاز">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <h2>اسحب الفيديو هنا أو اضغط للاختيار</h2>
+            <p>يمكنك الاختيار مباشرة من ألبوم الصور في الآيفون أو ملفات الكمبيوتر</p>
+            <div class="dropzone-formats">MP4 • MOV • M4V • MKV • WebM</div>
+          </div>
+
+          <!-- Video player (original or enhanced) -->
+          <div class="media-frame hidden" id="videoFrame">
+            <video id="videoPlayer" controls playsinline preload="metadata"></video>
+          </div>
+
+          <!-- Before/After split frame comparison -->
+          <div class="compare-wrap hidden" id="compareWrap">
+            <img id="beforeImg" alt="إطار قبل التحسين" />
+            <div class="compare-after-layer" id="afterLayer">
+              <img id="afterImg" alt="إطار بعد التحسين" />
+            </div>
+            <span class="compare-label before">قبل</span>
+            <span class="compare-label after">بعد</span>
+            <div class="compare-divider" id="compareDivider"></div>
+            <div class="compare-knob" id="compareKnob" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </div>
+            <input type="range" id="compareRange" class="compare-range" dir="ltr" min="0" max="100" value="50" aria-label="شريط المقارنة قبل وبعد" />
+          </div>
+
+          <!-- Specs strip -->
+          <div class="specs-grid hidden" id="specsGrid">
+            <div class="spec-item">
+              <span class="spec-label">الدقة</span>
+              <span class="spec-value" id="specResolution">—</span>
+            </div>
+            <div class="spec-item">
+              <span class="spec-label">الإطارات</span>
+              <span class="spec-value" id="specFps">—</span>
+            </div>
+            <div class="spec-item">
+              <span class="spec-label">المدة</span>
+              <span class="spec-value" id="specDuration">—</span>
+            </div>
+            <div class="spec-item">
+              <span class="spec-label">الحجم</span>
+              <span class="spec-value" id="specSize">—</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Controls panel -->
+      <aside class="panel controls-panel" aria-label="إعدادات تحسين الفيديو">
+        <div>
+          <h2 class="section-heading">الأوضاع الجاهزة</h2>
+          <div class="preset-grid">
+            <button type="button" class="preset-btn active" data-preset="balanced">
+              <span class="preset-name">متوازن (مقترح)</span>
+              <span class="preset-desc">1080p • 60fps</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="ultra">
+              <span class="preset-name">فائق الوضوح</span>
+              <span class="preset-desc">4K • 60fps</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="smooth">
+              <span class="preset-name">سلاسة + حدة</span>
+              <span class="preset-desc">Original • 60fps</span>
+            </button>
+            <button type="button" class="preset-btn" data-preset="clean">
+              <span class="preset-name">تنظيف سريع</span>
+              <span class="preset-desc">1080p • Original</span>
+            </button>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="field-row">
+          <div class="field">
+            <label for="resolutionSelect">الدقة المطلوبة</label>
+            <select id="resolutionSelect" class="select-input">
+              <option value="original">نفس الأصل</option>
+              <option value="720p">720p HD</option>
+              <option value="1080p" selected>1080p Full HD</option>
+              <option value="1440p">2K (1440p)</option>
+              <option value="2160p">4K (2160p)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="fpsSelect">معدل الإطارات</label>
+            <select id="fpsSelect" class="select-input">
+              <option value="original">نفس الأصل</option>
+              <option value="30">30 إطار/ث</option>
+              <option value="60" selected>60 إطار/ث</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="interpSelect">وضع رفع الفريمات</label>
+            <select id="interpSelect" class="select-input">
+              <option value="fast" selected>سريع (متوازن)</option>
+              <option value="smooth">سلس بصريًا (أبطأ)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="codecSelect">صيغة التصدير</label>
+            <select id="codecSelect" class="select-input">
+              <option value="h264" selected>H.264 (آيفون)</option>
+              <option value="hevc">HEVC (حجم أصغر)</option>
+            </select>
+          </div>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="sliders-group">
+          <div class="field">
+            <label for="sharpenRange">
+              <span>زيادة الحدة والوضوح</span>
+              <span class="field-val" id="sharpenVal">45%</span>
+            </label>
+            <input type="range" id="sharpenRange" class="studio-slider" min="0" max="100" value="45" />
+          </div>
+
+          <div class="field">
+            <label for="denoiseRange">
+              <span>تقليل التشويش والغبش</span>
+              <span class="field-val" id="denoiseVal">25%</span>
+            </label>
+            <input type="range" id="denoiseRange" class="studio-slider" min="0" max="100" value="25" />
+          </div>
+
+          <div class="field">
+            <label for="colorRange">
+              <span>تحسين الألوان والتباين</span>
+              <span class="field-val" id="colorVal">20%</span>
+            </label>
+            <input type="range" id="colorRange" class="studio-slider" min="0" max="100" value="20" />
+          </div>
+        </div>
+
+        <div class="progress-box hidden" id="progressBox" aria-live="polite">
+          <div class="progress-head">
+            <span id="progressText">جاري المعالجة...</span>
+            <span class="progress-pct" id="progressPct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+        </div>
+
+        <div class="alert-error hidden" id="errorBox" role="alert"></div>
+
+        <button type="button" class="btn-primary" id="enhanceBtn" disabled>
+          تحسين الفيديو الآن
+        </button>
+
+        <a class="btn-success hidden" id="downloadBtn" href="#" download>
+          حفظ الفيديو المحسن
+        </a>
+
+        <p class="hint-note">
+          يتم التصدير بترميز متوافق مع ألبوم صور الآيفون وأجهزة الكمبيوتر. في Safari على الآيفون يمكنك الضغط على «مشاركة» ثم «إضافة إلى الشاشة الرئيسية» لاستخدامه كتطبيق.
+        </p>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
