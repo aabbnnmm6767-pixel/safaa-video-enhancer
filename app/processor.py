@@ -166,19 +166,22 @@ def _compute_target_dims(info: VideoInfo, resolution: str) -> Optional[tuple[int
 def build_filtergraph(info: VideoInfo, opts: EnhanceOptions) -> list[str]:
     filters: list[str] = []
 
-    # 1. Lightweight denoise before upscaling (hqdn3d with small spatial/temporal footprint)
+    # 1. Lightweight spatial denoise before upscaling (temporal=0 saves significant CPU/RAM)
     if opts.denoise > 0:
         strength = opts.denoise / 100.0
-        luma = round(0.6 + strength * 3.0, 2)
-        chroma = round(0.5 + strength * 2.2, 2)
-        temporal = round(1.0 + strength * 3.5, 2)
-        filters.append(f"hqdn3d={luma}:{chroma}:{temporal}:{temporal * 0.7:.2f}")
+        luma = round(0.5 + strength * 2.5, 2)
+        chroma = round(0.4 + strength * 1.8, 2)
+        if LOW_MEM_MODE:
+            filters.append(f"hqdn3d={luma}:{chroma}:0:0")
+        else:
+            temporal = round(1.0 + strength * 3.0, 2)
+            filters.append(f"hqdn3d={luma}:{chroma}:{temporal}:{temporal * 0.7:.2f}")
 
     # 2. Fast high-quality Lanczos scaling (preserving orientation and aspect ratio)
     dims = _compute_target_dims(info, opts.resolution)
     if dims is not None:
         tw, th = dims
-        filters.append(f"scale={tw}:{th}:flags=lanczos")
+        filters.append(f"scale={tw}:{th}:flags=fast_bilinear" if LOW_MEM_MODE else f"scale={tw}:{th}:flags=lanczos")
 
     # 3. Crisp unsharp mask (3x3 is much faster & lighter than 5x5 while still very sharp)
     if opts.sharpen > 0:
@@ -198,10 +201,8 @@ def build_filtergraph(info: VideoInfo, opts: EnhanceOptions) -> list[str]:
         target_fps = int(opts.fps)
         if target_fps > info.fps + 1.0 or abs(info.fps - target_fps) > 1.5:
             if opts.interpolation == "smooth":
-                # Lightweight linear blend interpolation (very low RAM & 15x faster than minterpolate)
                 filters.append(f"framerate=fps={target_fps}:interp_start=0:interp_end=255:scene=8.2")
             else:
-                # Ultra-fast frame rate conversion
                 filters.append(f"fps={target_fps}")
 
     # 6. iPhone-safe pixel format
@@ -234,6 +235,27 @@ def extract_preview_frame(video_path: Path, out_image: Path, timestamp: float = 
     return res.returncode == 0 and out_image.exists()
 
 
+def _parse_out_time_us(line: str) -> Optional[int]:
+    if line.startswith("out_time_us="):
+        val = line.split("=", 1)[1].strip()
+        if val.isdigit():
+            return int(val)
+    if line.startswith("out_time_ms="):
+        val = line.split("=", 1)[1].strip()
+        if val.isdigit():
+            return int(val)
+    if line.startswith("out_time="):
+        val = line.split("=", 1)[1].strip()
+        parts = val.split(":")
+        if len(parts) == 3:
+            try:
+                h, m, s = float(parts[0]), float(parts[1]), float(parts[2])
+                return int((h * 3600 + m * 60 + s) * 1_000_000)
+            except ValueError:
+                return None
+    return None
+
+
 def enhance_video(
     input_path: Path,
     output_path: Path,
@@ -249,18 +271,18 @@ def enhance_video(
             "-c:v",
             "libx265",
             "-preset",
-            "veryfast" if LOW_MEM_MODE else "medium",
+            "ultrafast" if LOW_MEM_MODE else "medium",
             "-crf",
-            str(max(16, min(28, opts.quality_crf + 2))),
+            str(max(18, min(28, opts.quality_crf + 2))),
             "-x265-params",
-            "frame-threads=1:pools=1:rc-lookahead=10",
+            "frame-threads=1:pools=1:rc-lookahead=6",
             "-tag:v",
             "hvc1",
         ]
     else:
-        x264_preset = "superfast" if LOW_MEM_MODE else "fast"
+        x264_preset = "ultrafast" if LOW_MEM_MODE else "fast"
         x264_params = (
-            "threads=1:rc-lookahead=10:ref=1:bframes=1:sync-lookahead=0"
+            "threads=1:rc-lookahead=8:ref=1:bframes=0:sync-lookahead=0"
             if LOW_MEM_MODE
             else "rc-lookahead=20:ref=2"
         )
@@ -270,9 +292,9 @@ def enhance_video(
             "-preset",
             x264_preset,
             "-crf",
-            str(max(16, min(28, opts.quality_crf))),
+            str(max(18, min(28, opts.quality_crf))),
             "-profile:v",
-            "high",
+            "main",
             "-level:v",
             "4.2",
             "-x264-params",
@@ -300,7 +322,6 @@ def enhance_video(
     ]
 
     if info.has_audio:
-        # Copy AAC audio directly when possible to save CPU & memory
         cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
     else:
         cmd += ["-an"]
@@ -308,7 +329,7 @@ def enhance_video(
     cmd.append(str(output_path))
 
     if on_progress:
-        on_progress(3.0, "جاري تجهيز الفلاتر وبدء المعالجة...")
+        on_progress(5.0, "جاري بدء المعالجة...")
 
     duration_us = max(int(info.duration * 1_000_000), 1)
     start_ts = time.time()
@@ -318,22 +339,21 @@ def enhance_video(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        errors="replace",
         bufsize=1,
     )
 
-    last_pct = 3.0
+    last_pct = 5.0
     assert proc.stdout is not None
     for raw_line in proc.stdout:
         line = raw_line.strip()
-        if line.startswith("out_time_us="):
-            val = line.split("=", 1)[1].strip()
-            if val.isdigit():
-                out_us = int(val)
-                pct = min(96.0, max(last_pct, (out_us / duration_us) * 93.0 + 3.0))
-                last_pct = pct
-                elapsed = int(time.time() - start_ts)
-                if on_progress:
-                    on_progress(round(pct, 1), f"جاري التحسين... ({elapsed}ث)")
+        out_us = _parse_out_time_us(line)
+        if out_us is not None:
+            pct = min(96.0, max(last_pct, (out_us / duration_us) * 91.0 + 5.0))
+            last_pct = pct
+            elapsed = int(time.time() - start_ts)
+            if on_progress:
+                on_progress(round(pct, 1), f"جاري التحسين... ({elapsed}ث)")
         elif line == "progress=end":
             break
 

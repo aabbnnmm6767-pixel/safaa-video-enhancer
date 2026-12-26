@@ -57,10 +57,11 @@ def _run_enhancement_job(job_id: str, opts: EnhanceOptions) -> None:
         orig_info = job["original_info"]
 
     try:
-        _update_job(job_id, status="processing", progress=2.0, message="جاري تجهيز الفيديو...")
+        _update_job(job_id, status="processing", progress=4.0, message="جاري تجهيز الفيديو...")
 
         sample_ts = min(1.0, max(0.0, float(orig_info.get("duration", 1.0)) * 0.25))
-        extract_preview_frame(input_path, before_img, timestamp=sample_ts)
+        if not before_img.exists():
+            extract_preview_frame(input_path, before_img, timestamp=sample_ts)
 
         def on_progress(pct: float, msg: str) -> None:
             _update_job(job_id, progress=pct, message=msg)
@@ -102,7 +103,7 @@ def manifest() -> FileResponse:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "ffmpeg": shutil.which("ffmpeg") is not None}
+    return {"status": "ok", "ffmpeg": shutil.which("ffmpeg") is not None, "version": "2.1-fast"}
 
 
 @app.post("/api/upload")
