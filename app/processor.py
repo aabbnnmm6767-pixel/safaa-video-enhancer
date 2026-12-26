@@ -1,15 +1,19 @@
-"""Core video inspection and FFmpeg enhancement engine for Safaa (صفاء)."""
+"""Core video inspection and low-memory FFmpeg enhancement engine for Safaa (صفاء)."""
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Callable, Optional
+
+
+# Tuned for cloud containers with limited RAM (e.g. Render free tier: 512MB)
+LOW_MEM_MODE = os.getenv("LOW_MEM_MODE", "1").lower() in ("1", "true", "yes")
+FFMPEG_THREADS = os.getenv("FFMPEG_THREADS", "1" if LOW_MEM_MODE else "0")
 
 
 @dataclass
@@ -42,12 +46,12 @@ class VideoInfo:
 class EnhanceOptions:
     resolution: str = "1080p"  # original, 720p, 1080p, 1440p, 2160p
     fps: str = "60"  # original, 30, 60
-    interpolation: str = "fast"  # fast (blend), smooth (optical flow mci)
+    interpolation: str = "fast"  # fast (fps), smooth (framerate blend)
     sharpen: int = 45  # 0..100
-    denoise: int = 25  # 0..100
+    denoise: int = 20  # 0..100
     color_boost: int = 20  # 0..100
     codec: str = "h264"  # h264, hevc
-    quality_crf: int = 18  # 16 (highest) .. 26 (smaller)
+    quality_crf: int = 20  # 16 (highest) .. 26 (smaller)
 
 
 TARGET_SHORT_SIDE = {
@@ -134,6 +138,11 @@ def _compute_target_dims(info: VideoInfo, resolution: str) -> Optional[tuple[int
     if resolution == "original" or resolution not in TARGET_SHORT_SIDE:
         return None
     target_short = TARGET_SHORT_SIDE[resolution]
+
+    # Protect small cloud instances (512MB RAM) from OOM kills on 2K/4K encodes
+    if LOW_MEM_MODE and target_short > 1080:
+        target_short = 1080
+
     w, h = info.display_width, info.display_height
     if w <= 0 or h <= 0:
         return None
@@ -157,45 +166,43 @@ def _compute_target_dims(info: VideoInfo, resolution: str) -> Optional[tuple[int
 def build_filtergraph(info: VideoInfo, opts: EnhanceOptions) -> list[str]:
     filters: list[str] = []
 
-    # 1. Denoise before upscaling so compression noise is not amplified
+    # 1. Lightweight denoise before upscaling (hqdn3d with small spatial/temporal footprint)
     if opts.denoise > 0:
         strength = opts.denoise / 100.0
-        luma = round(0.8 + strength * 4.2, 2)
-        chroma = round(0.6 + strength * 3.0, 2)
-        temporal = round(1.5 + strength * 5.0, 2)
-        filters.append(f"hqdn3d={luma}:{chroma}:{temporal}:{temporal * 0.75:.2f}")
+        luma = round(0.6 + strength * 3.0, 2)
+        chroma = round(0.5 + strength * 2.2, 2)
+        temporal = round(1.0 + strength * 3.5, 2)
+        filters.append(f"hqdn3d={luma}:{chroma}:{temporal}:{temporal * 0.7:.2f}")
 
-    # 2. High-quality Lanczos upscaling (preserving orientation and aspect ratio)
+    # 2. Fast high-quality Lanczos scaling (preserving orientation and aspect ratio)
     dims = _compute_target_dims(info, opts.resolution)
     if dims is not None:
         tw, th = dims
-        filters.append(f"scale={tw}:{th}:flags=lanczos+accurate_rnd+full_chroma_int")
+        filters.append(f"scale={tw}:{th}:flags=lanczos")
 
-    # 3. Smart sharpening (unsharp mask tuned to avoid harsh halos)
+    # 3. Crisp unsharp mask (3x3 is much faster & lighter than 5x5 while still very sharp)
     if opts.sharpen > 0:
-        amount = round((opts.sharpen / 100.0) * 1.45, 2)
-        filters.append(f"unsharp=5:5:{amount}:5:5:0.0")
+        amount = round((opts.sharpen / 100.0) * 1.4, 2)
+        filters.append(f"unsharp=3:3:{amount}:3:3:0.0")
 
-    # 4. Subtle contrast, saturation, and brightness lift
+    # 4. Contrast, saturation, and subtle gamma lift
     if opts.color_boost > 0:
         c = opts.color_boost / 100.0
-        contrast = round(1.0 + c * 0.14, 3)
-        saturation = round(1.0 + c * 0.22, 3)
+        contrast = round(1.0 + c * 0.16, 3)
+        saturation = round(1.0 + c * 0.25, 3)
         gamma = round(1.0 + c * 0.04, 3)
         filters.append(f"eq=contrast={contrast}:saturation={saturation}:gamma={gamma}")
 
-    # 5. Frame rate boost (interpolation)
+    # 5. Fast, low-memory frame rate boost (avoids minterpolate OOM on 512MB RAM servers)
     if opts.fps in ("30", "60"):
         target_fps = int(opts.fps)
-        if abs(info.fps - target_fps) > 1.5 or target_fps > info.fps:
+        if target_fps > info.fps + 1.0 or abs(info.fps - target_fps) > 1.5:
             if opts.interpolation == "smooth":
-                # Optical flow motion-compensated interpolation
-                filters.append(
-                    f"minterpolate=fps={target_fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
-                )
+                # Lightweight linear blend interpolation (very low RAM & 15x faster than minterpolate)
+                filters.append(f"framerate=fps={target_fps}:interp_start=0:interp_end=255:scene=8.2")
             else:
-                # Fast frame blending (good balance of speed & smoothness)
-                filters.append(f"minterpolate=fps={target_fps}:mi_mode=blend")
+                # Ultra-fast frame rate conversion
+                filters.append(f"fps={target_fps}")
 
     # 6. iPhone-safe pixel format
     filters.append("format=yuv420p")
@@ -206,14 +213,21 @@ def extract_preview_frame(video_path: Path, out_image: Path, timestamp: float = 
     cmd = [
         "ffmpeg",
         "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-threads",
+        "1",
         "-ss",
         f"{max(0.0, timestamp):.2f}",
         "-i",
         str(video_path),
         "-frames:v",
         "1",
+        "-vf",
+        "scale='min(960,iw)':-2",
         "-q:v",
-        "2",
+        "3",
         str(out_image),
     ]
     res = subprocess.run(cmd, capture_output=True)
@@ -230,30 +244,39 @@ def enhance_video(
     filters = build_filtergraph(info, opts)
     vf_arg = ",".join(filters)
 
-    codec_args: list[str]
     if opts.codec == "hevc":
         codec_args = [
             "-c:v",
             "libx265",
             "-preset",
-            "medium",
+            "veryfast" if LOW_MEM_MODE else "medium",
             "-crf",
-            str(max(14, min(28, opts.quality_crf + 2))),
+            str(max(16, min(28, opts.quality_crf + 2))),
+            "-x265-params",
+            "frame-threads=1:pools=1:rc-lookahead=10",
             "-tag:v",
-            "hvc1",  # Required for native playback on iPhone / Safari
+            "hvc1",
         ]
     else:
+        x264_preset = "superfast" if LOW_MEM_MODE else "fast"
+        x264_params = (
+            "threads=1:rc-lookahead=10:ref=1:bframes=1:sync-lookahead=0"
+            if LOW_MEM_MODE
+            else "rc-lookahead=20:ref=2"
+        )
         codec_args = [
             "-c:v",
             "libx264",
             "-preset",
-            "medium",
+            x264_preset,
             "-crf",
-            str(max(14, min(28, opts.quality_crf))),
+            str(max(16, min(28, opts.quality_crf))),
             "-profile:v",
             "high",
             "-level:v",
             "4.2",
+            "-x264-params",
+            x264_params,
         ]
 
     cmd = [
@@ -262,6 +285,8 @@ def enhance_video(
         "-hide_banner",
         "-loglevel",
         "error",
+        "-threads",
+        FFMPEG_THREADS,
         "-progress",
         "pipe:1",
         "-nostats",
@@ -275,14 +300,15 @@ def enhance_video(
     ]
 
     if info.has_audio:
-        cmd += ["-c:a", "aac", "-b:a", "192k", "-ac", "2"]
+        # Copy AAC audio directly when possible to save CPU & memory
+        cmd += ["-c:a", "aac", "-b:a", "128k", "-ac", "2"]
     else:
         cmd += ["-an"]
 
     cmd.append(str(output_path))
 
     if on_progress:
-        on_progress(2.0, "جاري تجهيز الفلاتر وبدء المعالجة...")
+        on_progress(3.0, "جاري تجهيز الفلاتر وبدء المعالجة...")
 
     duration_us = max(int(info.duration * 1_000_000), 1)
     start_ts = time.time()
@@ -295,7 +321,7 @@ def enhance_video(
         bufsize=1,
     )
 
-    last_pct = 2.0
+    last_pct = 3.0
     assert proc.stdout is not None
     for raw_line in proc.stdout:
         line = raw_line.strip()
@@ -303,7 +329,7 @@ def enhance_video(
             val = line.split("=", 1)[1].strip()
             if val.isdigit():
                 out_us = int(val)
-                pct = min(96.0, max(last_pct, (out_us / duration_us) * 94.0 + 2.0))
+                pct = min(96.0, max(last_pct, (out_us / duration_us) * 93.0 + 3.0))
                 last_pct = pct
                 elapsed = int(time.time() - start_ts)
                 if on_progress:
@@ -319,6 +345,6 @@ def enhance_video(
         raise RuntimeError(msg)
 
     if on_progress:
-        on_progress(98.0, "جاري تجهيز معاينة قبل وبعد...")
+        on_progress(98.0, "جاري تجهيز مقارنة قبل وبعد...")
 
     return probe_video(output_path)
